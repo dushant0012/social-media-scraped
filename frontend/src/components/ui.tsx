@@ -140,22 +140,23 @@ export function SyncButton({ job, label, onDone, quiet = false }: { job: string;
 export function ReelFrame({ reel, onOpen, size = "md" }: { reel: Reel; onOpen: () => void; size?: "sm" | "md" }) {
   const breakout = reel.source !== "own" && reel.outlier >= 1.5;
   const ring = reel.tier === "top" ? "ring-2 ring-wine ring-offset-2 ring-offset-paper" : "";
+  const video = !reel.media_type || reel.media_type === "video";
   return (
     <figure className={size === "sm" ? "w-[168px] shrink-0" : ""}>
-      <button onClick={onOpen} className={`group relative block aspect-[9/16] w-full overflow-hidden rounded-[14px] bg-blush ${ring}`} aria-label={`Play reel by @${reel.owner}`}>
+      <button onClick={onOpen} className={`group relative block aspect-[9/16] w-full overflow-hidden rounded-[14px] bg-blush ${ring}`} aria-label={video ? `Play reel by @${reel.owner}` : `Open post by @${reel.owner}`}>
         {reel.thumbnail
           ? <img src={reel.thumbnail} alt="" loading="lazy" className="size-full object-cover" />
-          : <span className="flex size-full items-center justify-center text-graphite"><Play className="size-6" /></span>}
-        <span className="absolute inset-0 flex items-center justify-center">
+          : <span className="flex size-full items-center justify-center text-graphite">{video && <Play className="size-6" />}</span>}
+        {video && <span className="absolute inset-0 flex items-center justify-center">
           <span className="flex size-12 items-center justify-center rounded-full bg-white/95 opacity-0 transition-opacity group-hover:opacity-100">
             <Play className="ml-0.5 size-5 fill-ink" />
           </span>
-        </span>
+        </span>}
         {breakout && <span className="num absolute left-2 top-2 rounded-[10px] bg-wine px-2.5 py-1 text-xs font-semibold text-white" title="Views compared with this account's usual reel">{times(reel.outlier)} usual</span>}
-        {reel.platform === "tiktok" && <span className="absolute right-2 top-2 rounded-[10px] bg-white/90 px-2.5 py-1 text-xs font-semibold">TikTok</span>}
-        {reel.media_type && reel.media_type !== "video" && <span className="absolute right-2 top-2 rounded-full bg-white/90 px-2 py-0.5 text-[11px] font-semibold">{reel.media_type === "carousel" ? "Carousel" : "Photo"}</span>}
+        {(reel.platform === "tiktok" || reel.platform === "pinterest") && <span className="absolute right-2 top-2 rounded-[10px] bg-white/90 px-2.5 py-1 text-xs font-semibold">{reel.platform === "tiktok" ? "TikTok" : "Pinterest"}</span>}
+        {reel.platform !== "pinterest" && reel.media_type && reel.media_type !== "video" && <span className="absolute right-2 top-2 rounded-full bg-white/90 px-2 py-0.5 text-[11px] font-semibold">{reel.media_type === "carousel" ? "Carousel" : "Photo"}</span>}
         <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-ink/80 via-ink/30 to-transparent px-3 pb-2.5 pt-10 text-left text-white">
-          <span className="num block font-[family-name:var(--font-display)] text-lg font-semibold leading-none">{fmt(reel.views)}<span className="ml-1 font-sans text-xs font-medium text-white/80">views</span></span>
+          <span className="num block font-[family-name:var(--font-display)] text-lg font-semibold leading-none">{fmt(reel.platform === "pinterest" ? reel.saves : reel.views)}<span className="ml-1 font-sans text-xs font-medium text-white/80">{reel.platform === "pinterest" ? (reel.saves === 1 ? "save" : "saves") : "views"}</span></span>
           <span className="mt-1 block truncate text-xs text-white/80">{ago(reel.posted_at)}</span>
         </span>
       </button>
@@ -197,6 +198,8 @@ function Player({ reel, onClose, onPrev, onNext, hasPrev, hasNext, position }:
   useEffect(() => setFailed(false), [reel.id]);
   const isVideo = !reel.media_type || reel.media_type === "video";
   const tt = reel.platform === "tiktok";
+  const pin = reel.platform === "pinterest";
+  const site = tt ? "TikTok" : pin ? "Pinterest" : "Instagram";
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -245,16 +248,16 @@ function Player({ reel, onClose, onPrev, onNext, hasPrev, hasNext, position }:
             <button onClick={onClose} className="rounded-[8px] p-1.5 hover:bg-paper" aria-label="Close"><X className="size-5" /></button>
           </div>
           <div className="flex-1 overflow-y-auto px-6 py-5">
-            {tt && <span className="mb-2 inline-block rounded-full bg-paper px-2.5 py-0.5 text-xs font-semibold ring-1 ring-rule">TikTok</span>}
+            {(tt || pin) && <span className="mb-2 inline-block rounded-full bg-paper px-2.5 py-0.5 text-xs font-semibold ring-1 ring-rule">{site}</span>}
             <h2 className="text-2xl font-semibold">
-              <a href={tt ? `https://www.tiktok.com/@${reel.owner}` : `https://www.instagram.com/${reel.owner}/`} target="_blank" rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 hover:text-wine" title={`Open this account on ${tt ? "TikTok" : "Instagram"}`}>
+              <a href={tt ? `https://www.tiktok.com/@${reel.owner}` : pin ? `https://www.pinterest.com/${reel.owner}/` : `https://www.instagram.com/${reel.owner}/`} target="_blank" rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 hover:text-wine" title={`Open this account on ${site}`}>
                 @{reel.owner}<ExternalLink className="size-4 text-graphite" />
               </a>
             </h2>
             {reel.url && (
               <a href={reel.url} target="_blank" rel="noopener noreferrer" className="mt-1 inline-flex items-center gap-1.5 text-sm font-semibold text-wine hover:underline">
-                {tt ? "Open this video on TikTok" : "Open this reel on Instagram"} <ExternalLink className="size-3.5" />
+                {tt ? "Open this video on TikTok" : pin ? "Open this pin on Pinterest" : "Open this reel on Instagram"} <ExternalLink className="size-3.5" />
               </a>
             )}
             <p className="text-sm text-graphite">

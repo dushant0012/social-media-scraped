@@ -21,6 +21,7 @@ from app.seed import seed
 from app.services import jobs
 from app.services.ai import comparison, llm_enabled
 from app.services.ai import provider as ai_provider
+from app.services.dress import visible as dress_visible
 from app.services.trends import trending_audio
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -51,7 +52,7 @@ def reel_out(r: Reel) -> dict:
         "id", "source", "owner", "url", "caption", "hashtags", "thumbnail", "posted_at", "duration_s", "views",
         "likes", "comments", "shares", "saves", "reach", "avg_watch_s", "audio_title", "audio_artist",
         "audio_original", "paid_partnership", "score", "outlier", "tier", "analysis", "hashtag", "competitor_id",
-        "media_type", "platform")} | {"images": [i for i in (r.images or []) if i]}
+        "media_type", "platform", "dress_ok", "dress_note")} | {"images": [i for i in (r.images or []) if i]}
 
 
 # ---------------- in-app playback ----------------
@@ -129,12 +130,18 @@ def proxy_image(u: str):
 
     from app.services.common import fetch_image
     host = urlparse(u).hostname or ""
-    if urlparse(u).scheme != "https" or not host.endswith(("cdninstagram.com", "fbcdn.net", "api.apify.com", "tiktokcdn-us.com", "tiktokcdn.com")):
-        raise HTTPException(400, "Only Instagram or TikTok image links are allowed")
+    if urlparse(u).scheme != "https" or not host.endswith(("cdninstagram.com", "fbcdn.net", "api.apify.com", "tiktokcdn-us.com", "tiktokcdn-eu.com", "tiktokcdn.com", "pinimg.com")):
+        raise HTTPException(400, "Only Instagram, TikTok or Pinterest image links are allowed")
     data = fetch_image(u)
+    if not data and host.endswith("pinimg.com") and "/originals/" in u:
+        # Pinterest refuses some full-size links; the 736px copy of the same pin is always served as JPEG
+        import re
+        data = fetch_image(re.sub(r"\.(avif|webp|png|jpe?g)$", ".jpg", u.replace("/originals/", "/736x/")))
     if not data:
         raise HTTPException(404, "Image link expired. Update data to refresh it.")
-    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+    kind = ("image/avif" if data[4:12] in (b"ftypavif", b"ftypavis") else "image/webp" if data[8:12] == b"WEBP"
+            else "image/png" if data[:4] == bytes([0x89, 0x50, 0x4E, 0x47]) else "image/jpeg")
+    return Response(data, media_type=kind, headers={"Cache-Control": "private, max-age=86400"})
 
 
 def row_out(o, cols=None) -> dict:
@@ -173,8 +180,8 @@ def overview(db: Session = Depends(get_db)):
     count = lambda q: db.scalar(select(func.count()).select_from(Reel).where(q)) or 0  # noqa: E731
     own = list(db.scalars(select(Reel).where(Reel.source == "own")))
     own_recent = [r for r in own if r.posted_at and r.posted_at.replace(tzinfo=r.posted_at.tzinfo or UTC) >= week]
-    month = datetime.now(UTC) - timedelta(days=30)
-    breakouts = list(db.scalars(select(Reel).where(Reel.source != "own", Reel.is_niche, Reel.outlier >= 2,
+    month = datetime.now(UTC) - timedelta(days=get_settings().content_days)
+    breakouts = list(db.scalars(select(Reel).where(Reel.source != "own", Reel.is_niche, Reel.outlier >= 2, dress_visible(),
                                                    Reel.posted_at >= month)
                                 .order_by(Reel.outlier.desc()).limit(12)))
     top_own = sorted(own_recent or own, key=lambda r: r.score, reverse=True)[:6]
@@ -186,12 +193,12 @@ def overview(db: Session = Depends(get_db)):
             "own_reels": len(own), "own_reels_week": len(own_recent),
             "own_avg_views": int(sum(r.views for r in own) / len(own)) if own else 0,
             "trend_reels": count(Reel.source != "own"),
-            "breakouts": count((Reel.source != "own") & Reel.is_niche & (Reel.outlier >= 2)),
+            "breakouts": count((Reel.source != "own") & Reel.is_niche & (Reel.outlier >= 2) & dress_visible() & (Reel.posted_at >= month)),
             "ugc_creators": db.scalar(select(func.count()).select_from(Creator)) or 0,
             "ad_spend_90d": round(spend, 2),
             "ad_roas_90d": round(sum(a.revenue for a in ads) / spend, 2) if spend else 0,
             "competitors_tracked": db.scalar(select(func.count()).select_from(Competitor)
-                                             .where(Competitor.ig_handle.is_not(None), Competitor.active, Competitor.segment != "iran")) or 0,
+                                             .where(Competitor.ig_handle.is_not(None), Competitor.active, Competitor.segment.not_in(("iran", "arab")))) or 0,
         },
         "breakouts": [reel_out(r) for r in breakouts],
         "own_week": [reel_out(r) for r in sorted(own_recent, key=lambda r: r.posted_at, reverse=True)],
@@ -210,9 +217,28 @@ def overview(db: Session = Depends(get_db)):
 
 # ---------------- our content ----------------
 @app.get("/api/own/reels")
-def own_reels(db: Session = Depends(get_db)):
-    rows = db.scalars(select(Reel).where(Reel.source == "own").order_by(Reel.posted_at.desc()))
-    return [reel_out(r) for r in rows]
+def own_reels(account: str | None = None, days: int | None = None, db: Session = Depends(get_db)):
+    """Our reels: the Meta-linked account (source=own) plus our other accounts (source=ours), last 15 days by default."""
+    days = days or get_settings().content_days
+    since = datetime.now(UTC) - timedelta(days=days)
+    q = select(Reel).where(Reel.source.in_(("own", "ours")), dress_visible(),
+                           (Reel.posted_at >= since) | Reel.posted_at.is_(None))
+    if account:
+        q = q.where(Reel.owner == account.lower())
+    return [reel_out(r) for r in db.scalars(q.order_by(Reel.posted_at.desc()))]
+
+
+@app.get("/api/own/accounts")
+def own_accounts(db: Session = Depends(get_db)):
+    from app.services.ours import accounts
+    since = datetime.now(UTC) - timedelta(days=get_settings().content_days)
+    out = []
+    for a in accounts(db):
+        q = select(func.count()).select_from(Reel).where(Reel.owner == a["handle"].lower(), Reel.platform == a["platform"],
+                                                         Reel.source.in_(("own", "ours")), dress_visible(), Reel.posted_at >= since)
+        out.append(a | {"recent": db.scalar(q) or 0})
+    db.commit()
+    return out
 
 
 @app.get("/api/own/ads")
@@ -222,17 +248,17 @@ def own_ads(db: Session = Depends(get_db)):
 
 # ---------------- trends ----------------
 @app.get("/api/trends/reels")
-def trend_reels(source: str | None = None, segment: str | None = None, days: int = 30,
+def trend_reels(source: str | None = None, segment: str | None = None, days: int = 15,
                 sort: str = "outlier", niche_only: bool = True, kind: str | None = None,
                 platform: str | None = None, db: Session = Depends(get_db)):
-    q = select(Reel).where(Reel.source != "own")
-    if source == "iran":
+    q = select(Reel).where(Reel.source.not_in(("own", "ours", "shortlist")), dress_visible())
+    if source in ("iran", "arab"):
         q = q.where(Reel.media_type == "video")  # reels only
         if kind == "creators":
             q = q.where(Reel.competitor_id.is_not(None))
         elif kind == "hashtags":
             q = q.where(Reel.competitor_id.is_(None))
-    if niche_only:
+    if niche_only and platform != "pinterest":  # pins are kept out of the reel breakout maths but still shown here
         q = q.where(Reel.is_niche)
     if platform:
         q = q.where(Reel.platform == platform)
@@ -306,7 +332,9 @@ def competitor_detail(cid: int, db: Session = Depends(get_db)):
     c = db.get(Competitor, cid)
     if not c:
         raise HTTPException(404)
-    reels = list(db.scalars(select(Reel).where(Reel.competitor_id == cid).order_by(Reel.posted_at.desc())))
+    since = datetime.now(UTC) - timedelta(days=get_settings().content_days)
+    reels = list(db.scalars(select(Reel).where(Reel.competitor_id == cid, dress_visible(),
+                                               (Reel.posted_at >= since) | Reel.posted_at.is_(None)).order_by(Reel.posted_at.desc())))
     now = datetime.now(UTC)
     def within(r, d):
         p = r.posted_at

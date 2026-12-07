@@ -7,6 +7,8 @@ type Tab = "reels" | "ads" | "side";
 export default function OurContent() {
   const [tab, setTab] = useState<Tab>("reels");
   const [f, setF] = useState<"all" | "top" | "bottom">("all");
+  const [acct, setAcct] = useState("");
+  const accts = useApi<any[]>("/own/accounts");
   const [view, setView] = useView("ads");
   const [rev, setRev] = useState(0);
   const bump = () => setRev((x) => x + 1);
@@ -14,23 +16,27 @@ export default function OurContent() {
     <>
       <PageTitle title="Our content"
         tools={<>
-          <Toggle value={tab} onChange={setTab} options={[["reels", "Instagram reels"], ["ads", "Ads"], ["side", "Ours next to theirs"]]} />
+          <Toggle value={tab} onChange={setTab} options={[["reels", "Reels"], ["ads", "Ads"], ["side", "Ours next to theirs"]]} />
+          {tab === "reels" && <><span className="mx-1 h-5 w-px bg-rule" /><select value={acct} onChange={(e) => setAcct(e.target.value)} className="field" aria-label="Account">
+            <option value="">All our accounts</option>
+            {(accts.data ?? []).map((a) => <option key={a.platform + a.handle} value={a.handle}>{a.platform === "instagram" ? "Instagram" : a.platform === "tiktok" ? "TikTok" : "Pinterest"} @{a.handle} ({a.recent})</option>)}
+          </select></>}
           {tab === "reels" && <><span className="mx-1 h-5 w-px bg-rule" /><Toggle value={f} onChange={setF} options={[["all", "All"], ["top", "Our best"], ["bottom", "Didn't land"]]} /></>}
           {tab === "ads" && <><span className="mx-1 h-5 w-px bg-rule" /><ViewSwitch value={view} onChange={setView} /></>}
         </>}
-        action={tab === "reels" ? <SyncButton job="own_reels" label="Sync reels" quiet onDone={bump} />
+        action={tab === "reels" ? <div className="flex gap-3"><SyncButton job="own_reels" label="Sync @thedressoutletla" quiet onDone={bump} /><SyncButton job="ours" label="Sync our other accounts" quiet onDone={bump} /><SyncButton job="pinterest" label="Sync Pinterest" quiet onDone={bump} /></div>
           : tab === "ads" ? <SyncButton job="own_ads" label="Sync ads" quiet onDone={bump} /> : undefined}>
         How our own reels and ads perform, and how they compare with what's working in the niche.
       </PageTitle>
-      {tab === "reels" && <Reels f={f} rev={rev} />}
+      {tab === "reels" && <Reels f={f} rev={rev} acct={acct} />}
       {tab === "ads" && <Ads view={view} rev={rev} />}
       {tab === "side" && <SideBySide />}
     </>
   );
 }
 
-function Reels({ f, rev }: { f: "all" | "top" | "bottom"; rev: number }) {
-  const { data, error, loading, reload } = useApi<Reel[]>("/own/reels");
+function Reels({ f, rev, acct }: { f: "all" | "top" | "bottom"; rev: number; acct: string }) {
+  const { data, error, loading, reload } = useApi<Reel[]>(`/own/reels${acct ? `?account=${encodeURIComponent(acct)}` : ""}`);
   useEffect(() => { if (rev) reload(); }, [rev]);
   if (loading && !data) return <Loading />;
   if (error) return <ErrorNote message={error} />;
@@ -38,7 +44,7 @@ function Reels({ f, rev }: { f: "all" | "top" | "bottom"; rev: number }) {
   const shown = f === "all" ? data : data.filter((r) => r.tier === f);
   return (
     <>
-      <p className="num mb-4 text-sm text-graphite">{shown.length} of {data.length} reels</p>
+      <p className="num mb-4 text-sm text-graphite">{shown.length} of {data.length} posts from the last 15 days, dresses only. @thedressoutletla has full Meta numbers; our other accounts show public views, likes and comments.</p>
       <ReelSheet reels={shown} />
     </>
   );
@@ -109,7 +115,7 @@ function Ads({ view, rev }: { view: "cards" | "table"; rev: number }) {
 
 function SideBySide() {
   const own = useApi<Reel[]>("/own/reels");
-  const trend = useApi<Reel[]>("/trends/reels?sort=outlier&days=30");
+  const trend = useApi<Reel[]>("/trends/reels?sort=outlier&days=15");
   const cmp = useApi<any>("/compare");
   const { open } = usePlayer();
   if ((own.loading && !own.data) || (trend.loading && !trend.data)) return <Loading />;

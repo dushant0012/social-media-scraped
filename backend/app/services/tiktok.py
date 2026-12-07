@@ -9,7 +9,8 @@ from sqlalchemy import select
 from app.clients import apify
 from app.db import session_scope
 from app.models import Competitor, CompetitorSnapshot, Reel, Setting
-from app.services.common import hashtags_of, is_niche, median, parse_dt, save_thumbs, to_int, viral_score
+from app.services import dress
+from app.services.common import hashtags_of, is_niche, median, parse_dt, save_thumbs, to_int, viral_score, within_window
 
 PER_BRAND = 10
 PER_TAG = 15
@@ -20,6 +21,8 @@ def _upsert(s, it: dict, source: str, competitor_id: int | None = None, hashtag:
     vid = str(it.get("id") or "")
     if not vid:
         return None
+    if not within_window(parse_dt(it.get("createTimeISO"))):
+        return None  # only the last 15 days
     rid = f"tt_{vid}"
     r = s.get(Reel, rid) or Reel(id=rid, source=source, platform="tiktok")
     if r.source == "hashtag" and source == "competitor":
@@ -48,7 +51,10 @@ def _upsert(s, it: dict, source: str, competitor_id: int | None = None, hashtag:
     r.audio_artist = music.get("musicAuthor")
     r.audio_original = bool(music.get("musicOriginal"))
     r.paid_partnership = bool(it.get("isAd") or it.get("isSponsored"))
-    r.is_niche = source == "competitor" or is_niche(cap, r.hashtags)
+    r.is_niche = False if source in ("ours", "iran", "arab") else source == "competitor" or is_niche(cap, r.hashtags)
+    dress.apply(r)
+    if r.dress_ok is False:
+        r.is_niche = False
     r.score = viral_score(r.views, r.likes, r.comments, r.posted_at)
     s.add(r)
     return r
@@ -70,7 +76,7 @@ def sync_competitors(log) -> str:
     if TikTok has that account it becomes the brand's TikTok handle."""
     with session_scope() as s:
         comps = list(s.scalars(select(Competitor).where(
-            Competitor.active.is_(True), Competitor.segment != "iran",
+            Competitor.active.is_(True), Competitor.segment.not_in(("iran", "arab")),
             Competitor.tt_handle.is_not(None) | Competitor.ig_handle.is_not(None))))
         hmap = {(c.tt_handle or c.ig_handle).lower(): c.id for c in comps}
     handles, total, found = list(hmap), 0, set()

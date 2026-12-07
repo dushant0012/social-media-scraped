@@ -3,11 +3,11 @@ import { Loader2, Pause, Play } from "lucide-react";
 import { fmt, useApi } from "../api";
 import { Empty, ErrorNote, Loading, PageTitle, Toggle } from "../components/ui";
 
-type Days = "7" | "14" | "30";
+type Days = "7" | "15";
 
 export default function Music() {
-  const [days, setDays] = useState<Days>("14");
-  const [region, setRegion] = useState<"us" | "iran">("us");
+  const [days, setDays] = useState<Days>("15");
+  const [region, setRegion] = useState<"us" | "iran" | "arab">("us");
   const { data, error, loading } = useApi<any[]>(`/trends/audio?days=${days}&region=${region}`);
   // audio only: play the sound from the most-viewed reel that uses it, streamed (nothing saved)
   const audio = useRef<HTMLAudioElement | null>(null);
@@ -38,8 +38,8 @@ export default function Music() {
 
   return (
     <>
-      <PageTitle title="Trending music" tools={<><Toggle value={region} onChange={setRegion} options={[["us", "US"], ["iran", "Iran"]]} /><Toggle value={days} onChange={setDays} options={[["7", "7 days"], ["14", "14 days"], ["30", "30 days"]]} /></>}>
-        {region === "iran" ? "The sounds used most in Iran reels, from the Iran creators and Persian hashtags we track." : "The sounds used most in dress reels, counted across competitor and hashtag reels."} Original audio isn't counted. Growth compares with the period before.
+      <PageTitle title="Trending music" tools={<><Toggle value={region} onChange={setRegion} options={[["us", "US"], ["iran", "Iran"], ["arab", "Arab"]]} /><Toggle value={days} onChange={setDays} options={[["7", "7 days"], ["15", "15 days"]]} /></>}>
+        {region === "arab" ? "The sounds used most in Arab dress reels, from the Arabic hashtags we track." : region === "iran" ? "The sounds used most in Iran reels, from the Iran creators and Persian hashtags we track." : "The sounds used most in dress reels, counted across competitor and hashtag reels."} Original audio isn't counted. Growth compares with the period before.
       </PageTitle>
       {loading && !data ? <Loading /> : error ? <ErrorNote message={error} /> : !data?.length ? (
         <Empty title="No sounds yet">Sounds come from scraped reels. Scrape competitors or hashtags on the Trending page.</Empty>

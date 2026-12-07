@@ -123,11 +123,16 @@ def _reel_text(r: Reel) -> str:
                        "saves": r.saves, "duration_s": r.duration_s, "owner": r.owner})
 
 
+def dress_visible():
+    from app.services.dress import visible
+    return visible()
+
+
 def analyze_reels(log, limit: int = 60) -> str:
     """Analyze our reels + top breakouts that are not analyzed yet."""
     with session_scope() as s:
         own = list(s.scalars(select(Reel).where(Reel.source == "own", Reel.analysis.is_(None)).limit(limit // 2)))
-        trend = list(s.scalars(select(Reel).where(Reel.source != "own", Reel.is_niche, Reel.analysis.is_(None))
+        trend = list(s.scalars(select(Reel).where(Reel.source.not_in(("own", "ours")), Reel.is_niche, dress_visible(), Reel.analysis.is_(None))
                                .order_by(Reel.outlier.desc(), Reel.score.desc()).limit(limit - len(own))))
         todo = [(r.id, _reel_text(r), r.thumbnail) for r in own + trend]
     def one(item):
@@ -171,9 +176,9 @@ def _profile(reels: list[Reel]) -> dict:
 
 
 def comparison(s) -> dict:
-    since = datetime.now(UTC) - timedelta(days=get_settings().trend_days)
-    own = list(s.scalars(select(Reel).where(Reel.source == "own")))
-    trend = [r for r in s.scalars(select(Reel).where(Reel.source != "own", Reel.is_niche))
+    since = datetime.now(UTC) - timedelta(days=get_settings().content_days)
+    own = list(s.scalars(select(Reel).where(Reel.source == "own", dress_visible())))
+    trend = [r for r in s.scalars(select(Reel).where(Reel.source.not_in(("own", "ours")), Reel.is_niche, dress_visible()))
              if r.posted_at and (r.posted_at if r.posted_at.tzinfo else r.posted_at.replace(tzinfo=UTC)) >= since]
     breakouts = sorted(trend, key=lambda r: (r.outlier, r.score), reverse=True)[:50]
     return {"our_top": _profile([r for r in own if r.tier == "top"]),
@@ -207,8 +212,8 @@ def _reel_brief(r: Reel) -> dict:
 def generate_brief(log) -> str:
     with session_scope() as s:
         comp = comparison(s)
-        own = list(s.scalars(select(Reel).where(Reel.source == "own")))
-        breakouts = list(s.scalars(select(Reel).where(Reel.source != "own", Reel.is_niche)
+        own = list(s.scalars(select(Reel).where(Reel.source == "own", dress_visible())))
+        breakouts = list(s.scalars(select(Reel).where(Reel.source.not_in(("own", "ours")), Reel.is_niche, dress_visible())
                                    .order_by(Reel.outlier.desc(), Reel.score.desc()).limit(15)))
         ads = list(s.scalars(select(OwnAd).where(OwnAd.tier.is_not(None))))
         ugc = list(s.scalars(select(Creator).order_by(Creator.ugc_score.desc()).limit(8)))

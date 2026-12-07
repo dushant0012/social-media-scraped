@@ -79,6 +79,8 @@ class Reel(Base):
     media_type: Mapped[str] = mapped_column(String(20), default="video")  # video | image | carousel
     images: Mapped[list] = mapped_column(JSON, default=list)  # for photo / carousel posts
     is_dress: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # AI check: woman wearing a dress
+    dress_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # dress filter: False = hidden as not dress
+    dress_note: Mapped[str | None] = mapped_column(String(120), nullable=True)
     last_watched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 

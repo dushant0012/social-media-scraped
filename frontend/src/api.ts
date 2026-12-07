@@ -28,7 +28,7 @@ export type Reel = {
   comments: number; shares: number; saves: number; reach: number; avg_watch_s: number | null;
   audio_title: string | null; audio_artist: string | null; audio_original: boolean; paid_partnership: boolean;
   score: number; outlier: number; tier: "top" | "bottom" | null; analysis: Record<string, string> | null;
-  hashtag: string | null; media_type: "video" | "image" | "carousel"; images: string[]; platform?: "instagram" | "tiktok";
+  hashtag: string | null; media_type: "video" | "image" | "carousel"; images: string[]; platform?: "instagram" | "tiktok" | "pinterest";
 };
 
 export const fmt = (n: number | null | undefined) => {

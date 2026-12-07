@@ -27,6 +27,6 @@ Thumbs.db
 backend/media/
 .playwright-mcp/
 .shots/
-*.db-shm
-*.db-wal
 !backend/data/tdo_content.db
+backend/.brave-tiktok-profile
+backend/scripts

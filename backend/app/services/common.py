@@ -67,6 +67,17 @@ def is_niche(caption: str, tags: list[str]) -> bool:
     return bool(_NICHE_RE.search((caption or "") + " " + " ".join(tags or [])))
 
 
+def within_window(posted_at: datetime | None, days: int | None = None) -> bool:
+    """Only posts from the last `content_days` days are pulled (undated posts are kept)."""
+    if posted_at is None:
+        return True
+    if days is None:
+        from app.config import get_settings
+        days = get_settings().content_days
+    p = posted_at if posted_at.tzinfo else posted_at.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - p).days < days
+
+
 def median(values: list[float]) -> float:
     vals = [v for v in values if v]
     return statistics.median(vals) if vals else 0

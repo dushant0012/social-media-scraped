@@ -6,7 +6,7 @@ import { ErrorNote, Loading, PageTitle, SyncButton, Toggle, useView, ViewSwitch 
 
 export default function Competitors() {
   const { data, error, loading, reload } = useApi<any[]>("/competitors");
-  const [seg, setSeg] = useState<"retail" | "wholesale" | "iran">("retail");
+  const [seg, setSeg] = useState<"retail" | "wholesale" | "iran" | "arab">("retail");
   const [adding, setAdding] = useState({ name: "", ig_handle: "" });
   const [view, setView] = useView("competitors");
   const [sortBy, setSortBy] = useState<string>("followers");
@@ -25,8 +25,8 @@ export default function Competitors() {
   return (
     <>
       <PageTitle title="Competitors"
-        tools={<><Toggle value={seg} onChange={setSeg} options={(["retail", "wholesale", "iran"] as const).map((s) => [s,
-          <>{s === "iran" ? "Iran" : s[0].toUpperCase() + s.slice(1)} <span className="num text-xs text-graphite">{data!.filter((c) => c.segment === s).length}</span></>])} />
+        tools={<><Toggle value={seg} onChange={setSeg} options={(["retail", "wholesale", "iran", "arab"] as const).map((s) => [s,
+          <>{s === "iran" ? "Iran" : s === "arab" ? "Arab" : s[0].toUpperCase() + s.slice(1)} <span className="num text-xs text-graphite">{data!.filter((c) => c.segment === s).length}</span></>])} />
           <ViewSwitch value={view} onChange={setView} /></>}
         action={<SyncButton job="resolve_handles" label="Find missing handles" quiet onDone={reload} />}>
         The brands we watch, from the competitor sheet. {unverified

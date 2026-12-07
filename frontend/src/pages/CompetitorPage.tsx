@@ -68,7 +68,7 @@ export default function CompetitorPage() {
         <FollowerChart history={st.history ?? []} />
       </Section>
 
-      <Section title="Best posts" link={<Toggle value={range} onChange={setRange} options={[["30", "Last 30 days"], ["90", "Last 90 days"]]} />}>
+      <Section title="Best posts" link={<span className="text-sm text-graphite">Last 15 days, dresses only</span>}>
         {best.length ? <ReelSheet reels={best} /> : <p className="text-graphite">No posts in this period.</p>}
       </Section>
 

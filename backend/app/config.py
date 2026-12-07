@@ -30,7 +30,8 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./data/tdo_content.db"
     reels_per_competitor: int = 12
     reels_per_hashtag: int = 30
-    trend_days: int = 30
+    trend_days: int = 15
+    content_days: int = 15  # only posts from the last N days are pulled and shown
     timezone: str = "America/New_York"
     auto_sync_enabled: bool = False
     video_cache_gb: float = 5

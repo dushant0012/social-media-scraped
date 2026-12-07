@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app.db import session_scope
 from app.models import Job
-from app.services import ai, own, shortlist, trends, competitors, tiktok
+from app.services import ai, own, ours, dress, pinterest, tiktok_brave, shortlist, trends, competitors, tiktok
 
 log = logging.getLogger("jobs")
 
@@ -19,6 +19,11 @@ JOBS = {
     "competitors": ("Competitor reels", trends.sync_competitors),
     "hashtags": ("Hashtag trends", trends.sync_hashtags),
     "iran": ("Iran reels", trends.sync_iran),
+    "arab": ("Arab reels", trends.sync_arab),
+    "ours": ("Our other accounts", ours.sync),
+    "dress_check": ("Dress-only check", dress.refresh),
+    "pinterest": ("Pinterest pins", pinterest.sync),
+    "tiktok_brave": ("TikTok via Brave", tiktok_brave.sync),
     "ugc": ("UGC creators", trends.sync_ugc),
     "snapshot": ("Competitor profiles", competitors.snapshot),
     "tiktok_competitors": ("Competitor TikToks", tiktok.sync_competitors),
@@ -29,7 +34,7 @@ JOBS = {
     "brief": ("Weekly brief", ai.generate_brief),
 }
 # "Sync everything" order
-PIPELINE = ["own_reels", "own_ads", "competitors", "snapshot", "tiktok_competitors", "tiktok_trends", "hashtags", "ugc", "analyze", "brief"]
+PIPELINE = ["own_reels", "ours", "own_ads", "competitors", "snapshot", "tiktok_brave", "hashtags", "pinterest", "ugc", "dress_check", "analyze", "brief"]
 _lock = threading.Lock()
 
 

@@ -12,15 +12,18 @@ from app.clients import apify
 from app.config import get_settings
 from app.db import session_scope
 from app.models import Competitor, Creator, Reel, Setting
+from app.services import dress
 from app.services.common import (hashtags_of, is_niche, median, parse_dt, pick, save_thumbs, to_int,
-                                 viral_score)
+                                 viral_score, within_window)
 
 
 def _upsert_reel(s, item: dict, source: str, competitor_id: int | None = None, hashtag: str | None = None) -> Reel | None:
     rid = str(pick(item, "id", "shortCode", "shortcode") or "")
     if not rid:
         return None
-    if source != "own" and (existing := s.get(Reel, rid)) and existing.source == "own":
+    if not within_window(parse_dt(pick(item, "timestamp", "takenAt", "taken_at"))):
+        return None  # only the last 15 days (content_days) are pulled
+    if (existing := s.get(Reel, rid)) and existing.source in ("own", "ours") and source != existing.source:
         return None  # never overwrite our own reel
     r = s.get(Reel, rid) or Reel(id=rid, source=source)
     if r.source == "shortlist" and source != "shortlist":
@@ -54,10 +57,28 @@ def _upsert_reel(s, item: dict, source: str, competitor_id: int | None = None, h
     r.audio_original = bool(pick(music, "uses_original_audio", "usesOriginalAudio", default=False))
     r.paid_partnership = bool(pick(item, "isPaidPartnership", "paidPartnership", "is_paid_partnership", default=False))
     # Iran reels get their own tab and stay out of the US analysis (breakouts, music, brief)
-    r.is_niche = False if r.source in ("iran", "shortlist") else source == "competitor" or is_niche(cap, r.hashtags)
+    r.is_niche = False if r.source in ("iran", "arab", "shortlist", "ours") else source == "competitor" or is_niche(cap, r.hashtags)
+    dress.apply(r)
+    if r.dress_ok is False:
+        r.is_niche = False  # not a dress: hidden everywhere
     r.score = viral_score(r.views, r.likes, r.comments, r.posted_at)
     s.add(r)
     return r
+
+
+def profile_reels(handles: list[str], per_profile: int, log=None) -> list[dict]:
+    """Latest reels of several profiles: ScrapeCreators (1 credit per profile) when its key is set, else Apify."""
+    from app.clients import scrapecreators as sc
+    if not get_settings().scrapecreators_api_key:
+        return apify.profile_reels(handles, per_profile)
+    out = []
+    for h in handles:
+        try:
+            out += [{**it, "ownerUsername": it.get("ownerUsername") or h} for it in sc.ig_reels(h)[:per_profile]]
+        except sc.ScrapeCreatorsError as e:
+            if log:
+                log(f"@{h}: {str(e)[:100]}")
+    return out
 
 
 def _recompute_outliers(s) -> None:
@@ -77,7 +98,7 @@ def sync_competitors(log, segment: str | None = None) -> str:
     cfg = get_settings()
     with session_scope() as s:
         q = select(Competitor).where(Competitor.active, Competitor.ig_handle.is_not(None))
-        q = q.where(Competitor.segment == segment) if segment else q.where(Competitor.segment != "iran")
+        q = q.where(Competitor.segment == segment) if segment else q.where(Competitor.segment.not_in(("iran", "arab")))
         comps = list(s.scalars(q))
         handle_map = {c.ig_handle.lower(): c.id for c in comps if c.ig_handle}
     if not handle_map:
@@ -87,7 +108,7 @@ def sync_competitors(log, segment: str | None = None) -> str:
     for i in range(0, len(handles), 10):  # batches keep each Apify run under the sync timeout
         batch = handles[i:i + 10]
         log(f"Scraping reels from {', '.join('@' + h for h in batch)}...")
-        items = apify.profile_reels(batch, cfg.reels_per_competitor)
+        items = profile_reels(batch, cfg.reels_per_competitor, log)
         with session_scope() as s:
             rows = []
             for it in items:
@@ -107,17 +128,58 @@ def sync_competitors(log, segment: str | None = None) -> str:
     return f"Scraped {total} competitor reels from {len(handles)} accounts."
 
 
-def sync_hashtags(log) -> str:
+US_QUERIES = ["prom dress", "homecoming dress", "wedding guest dress", "evening gown", "formal dress",
+              "bridesmaid dress", "mother of the bride dress", "quinceanera dress", "cocktail dress", "dress try on haul"]
+
+
+def search_trends(log, queries: list[str], source: str, windows=("last-week", "last-month")) -> int:
+    """Recent dress reels by keyword through ScrapeCreators (1 credit per query and window).
+    Only reels from the last 15 days that pass the dress filter are kept."""
+    from app.clients import scrapecreators as sc
+    total = 0
+    for q in queries:
+        items, seen = [], set()
+        for w in windows:
+            try:
+                for it in sc.ig_search_reels(q, w):
+                    if it["id"] and it["id"] not in seen:
+                        seen.add(it["id"])
+                        items.append(it)
+            except sc.ScrapeCreatorsError as e:
+                log(f"'{q}' ({w}): {str(e)[:100]}")
+        with session_scope() as s:
+            rows = []
+            for it in items:
+                if source in REGIONS and (not _is_video(it) or not _region_ok(it)):
+                    continue
+                if (r := _upsert_reel(s, it, source, hashtag=q.replace(" ", "_"))):
+                    rows.append(r)
+            save_thumbs(rows)
+            total += len(rows)
+        log(f"'{q}': kept {len(rows)} of {len(items)}")
+    return total
+
+
+def sync_hashtags(log, per_tag: int | None = None, max_tags: int | None = None) -> str:
+    if get_settings().scrapecreators_api_key:  # recent reels by keyword; Apify hashtag top posts are mostly old
+        n = search_trends(log, US_QUERIES, "hashtag")
+        with session_scope() as s:
+            _recompute_outliers(s)
+        return f"Saved {n} recent dress reels from {len(US_QUERIES)} searches (last 15 days)."
+    return sync_hashtags_apify(log, per_tag, max_tags)
+
+
+def sync_hashtags_apify(log, per_tag: int | None = None, max_tags: int | None = None) -> str:
     cfg = get_settings()
     with session_scope() as s:
-        tags = list((s.get(Setting, "hashtags") or Setting(value=[])).value)
+        tags = list((s.get(Setting, "hashtags") or Setting(value=[])).value)[:max_tags]
     if not tags:
         return "No hashtags configured."
     total = 0
     for i in range(0, len(tags), 5):
         batch = tags[i:i + 5]
         log(f"Scraping hashtags {', '.join('#' + t for t in batch)}...")
-        items = apify.hashtag_reels(batch, cfg.reels_per_hashtag)
+        items = apify.hashtag_reels(batch, per_tag or cfg.reels_per_hashtag)
         with session_scope() as s:
             rows = []
             for it in items:
@@ -150,13 +212,25 @@ def _is_video(it: dict) -> bool:
     return bool(pick(it, "videoUrl", "video_url")) or str(pick(it, "type", default="")).lower() == "video"
 
 
-def sync_iran(log) -> str:
-    """Iran reels: tracked Iran creators + Persian dress hashtags. Videos only. Shown only in the Iran tab."""
+ARAB_HASHTAGS = ["فساتين_سهرة", "فستان_سهرة", "فساتين", "فساتين_زفاف", "فستان_خطوبة", "فساتين_سواريه"]
+REGIONS = {"iran": ("Iran", IRAN_HASHTAGS), "arab": ("Arab", ARAB_HASHTAGS)}
+
+
+def _region_ok(it: dict) -> bool:
+    cap = pick(it, "caption", default="") or ""
+    tags = [h.lower() for h in (pick(it, "hashtags") or hashtags_of(cap))]
+    return is_dress_reel(cap) and dress.judge(cap, tags)[0] is not False
+
+
+def sync_region(log, region: str, per_tag: int | None = None, include_creators: bool = True) -> str:
+    """Iran or Arab reels: tracked creators of that segment + its dress hashtags. Videos only, dresses only.
+    Shown only in that tab; kept out of the US breakouts, music and brief."""
     cfg = get_settings()
+    label, default_tags = REGIONS[region]
     with session_scope() as s:
-        tags = list((s.get(Setting, "iran_hashtags") or Setting(value=IRAN_HASHTAGS)).value)
+        tags = list((s.get(Setting, f"{region}_hashtags") or Setting(value=default_tags)).value)
         creators = {c.ig_handle.lower(): c.id for c in s.scalars(select(Competitor).where(
-            Competitor.segment == "iran", Competitor.active, Competitor.ig_handle.is_not(None)))}
+            Competitor.segment == region, Competitor.active, Competitor.ig_handle.is_not(None)))} if include_creators else {}
     total = 0
 
     def save(items, competitor_map=None, batch_tags=None):
@@ -164,13 +238,13 @@ def sync_iran(log) -> str:
         with session_scope() as s:
             rows = []
             for it in items:
-                if not _is_video(it) or not is_dress_reel(pick(it, "caption", default="")):
+                if not _is_video(it) or not _region_ok(it):
                     continue  # reels only, women's dresses only
                 owner = (pick(it, "ownerUsername", "owner.username", default="") or "").lower()
                 tag = None
                 if batch_tags:
                     tag = next((t for t in batch_tags if t in [h.lower() for h in (pick(it, "hashtags") or [])]), batch_tags[0])
-                if (r := _upsert_reel(s, it, "iran", (competitor_map or {}).get(owner), hashtag=tag)):
+                if (r := _upsert_reel(s, it, region, (competitor_map or {}).get(owner), hashtag=tag)):
                     rows.append(r)
             if competitor_map:
                 for cid in competitor_map.values():
@@ -182,27 +256,38 @@ def sync_iran(log) -> str:
     skipped = []
     for i in range(0, len(handles), 5):  # small batches stay under Apify's sync time limit
         batch = handles[i:i + 5]
-        log(f"Scraping Iran creators {', '.join('@' + h for h in batch)}...")
+        log(f"Scraping {label} creators {', '.join('@' + h for h in batch)}...")
         try:
-            save(apify.profile_reels(batch, cfg.reels_per_competitor), {h: creators[h] for h in batch})
+            save(profile_reels(batch, cfg.reels_per_competitor, log), {h: creators[h] for h in batch})
         except apify.ApifyError as e:  # one slow batch shouldn't lose the rest
             skipped += batch
             log(f"Skipped {', '.join(batch)}: {str(e)[:120]}")
-    for i in range(0, len(tags), 5):
-        batch = tags[i:i + 5]
-        log(f"Scraping Iran hashtags {', '.join('#' + t for t in batch)}...")
-        save(apify.hashtag_reels(batch, cfg.reels_per_hashtag), batch_tags=batch)
+    if cfg.scrapecreators_api_key:  # recent reels by keyword (hashtag words), 2 credits per tag
+        total += search_trends(log, [t.replace("_", " ") for t in tags if t not in ("مانتو",)], region)
+    else:
+        for i in range(0, len(tags), 5):
+            batch = tags[i:i + 5]
+            log(f"Scraping {label} hashtags {', '.join('#' + t for t in batch)}...")
+            save(apify.hashtag_reels(batch, per_tag or cfg.reels_per_hashtag), batch_tags=batch)
     with session_scope() as s:
         _recompute_outliers(s)
     note = f" Couldn't reach {', '.join('@' + h for h in skipped)} this time." if skipped else ""
-    return f"Scraped {total} Iran reels from {len(handles)} creators and {len(tags)} hashtags.{note}"
+    return f"Scraped {total} {label} reels from {len(handles)} creators and {len(tags)} hashtags.{note}"
+
+
+def sync_iran(log) -> str:
+    return sync_region(log, "iran")
+
+
+def sync_arab(log) -> str:
+    return sync_region(log, "arab")
 
 
 def trending_audio(s, days: int = 14, limit: int = 30, region: str = "us") -> list[dict]:
     since = datetime.now(UTC) - timedelta(days=days)
     prev = since - timedelta(days=days)
-    where = Reel.source == "iran" if region == "iran" else Reel.is_niche
-    rows = s.scalars(select(Reel).where(Reel.audio_id.is_not(None), where, Reel.audio_original.is_(False)))
+    where = Reel.source == region if region in REGIONS else Reel.is_niche
+    rows = s.scalars(select(Reel).where(Reel.audio_id.is_not(None), where, Reel.audio_original.is_(False), dress.visible()))
     agg: dict[str, dict] = {}
     for r in rows:
         if not r.posted_at:

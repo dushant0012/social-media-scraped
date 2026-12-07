@@ -9,7 +9,7 @@ from sqlalchemy import select
 from app.clients.meta import MetaClient, MetaError
 from app.db import session_scope
 from app.models import OwnAd, Reel, Setting
-from app.services.common import hashtags_of, parse_dt, save_thumb, save_thumbs, tier_by_percentile, to_int
+from app.services.common import hashtags_of, parse_dt, save_thumb, save_thumbs, tier_by_percentile, to_int, within_window
 
 
 def sync_own_reels(log) -> str:
@@ -28,7 +28,10 @@ def sync_own_reels(log) -> str:
                                                   "followers": ig.get("followers_count")}))
         rows = []
         for m, ins in zip(media, insights):
-            r = s.get(Reel, m["id"]) or Reel(id=m["id"], source="own")
+            r = s.get(Reel, m["id"])
+            if not r and not within_window(parse_dt(m.get("timestamp"))):
+                continue  # new posts older than 15 days are skipped; reels already stored keep updating
+            r = r or Reel(id=m["id"], source="own")
             cap = m.get("caption") or ""
             r.owner = ig.get("username") or "thedressoutlet"
             r.url, r.caption, r.hashtags = m.get("permalink") or "", cap, hashtags_of(cap)
@@ -46,6 +49,8 @@ def sync_own_reels(log) -> str:
             # so a 500-view reel with a few saves can't outrank a 30K-view one
             rate = (r.likes + 2 * r.comments + 4 * r.shares + 4 * r.saves) / reach * 100
             r.score = round(rate * math.log10(reach + 10), 2)
+            from app.services.dress import apply as dress_apply
+            dress_apply(r)
             s.add(r)
             rows.append(r)
         save_thumbs(rows)
